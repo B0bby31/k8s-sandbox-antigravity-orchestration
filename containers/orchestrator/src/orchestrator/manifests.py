@@ -18,12 +18,14 @@ def build_mcp_config(
     hands_sandbox_id: str,
     sandbox_namespace: str,
     sandbox_port: int,
+    mcp_path: str = "/mcp",
 ) -> dict[str, Any]:
     """Build the isolated MCP client configuration targeting a single Hands Sandbox."""
+    normalized_path = mcp_path if mcp_path.startswith("/") else f"/{mcp_path}"
     return {
         "mcpServers": {
             "sandbox": {
-                "serverUrl": f"{router_url.rstrip('/')}/mcp",
+                "serverUrl": f"{router_url.rstrip('/')}{normalized_path}",
                 "headers": {
                     "X-Sandbox-ID": hands_sandbox_id,
                     "X-Sandbox-Namespace": sandbox_namespace,
@@ -34,10 +36,15 @@ def build_mcp_config(
     }
 
 
-def build_task_instruction(prompt: str, branch_prefix: str, task_id: str) -> str:
+def build_task_instruction(
+    prompt: str,
+    branch_prefix: str,
+    task_id: str,
+    workspace_dir: str = "/workspace/repo",
+) -> str:
     """Build the task prompt passed to the Brain Sandbox agent."""
     return (
-        "Using ONLY the 'sandbox' MCP tools on /workspace/repo: "
+        f"Using ONLY the 'sandbox' MCP tools on {workspace_dir}: "
         f"1) pull latest main, 2) create branch {branch_prefix}/{task_id}, "
         f"3) implement: {prompt}, 4) validate manifests offline "
         "(e.g. kubectl --dry-run=client / kustomize / helm), "

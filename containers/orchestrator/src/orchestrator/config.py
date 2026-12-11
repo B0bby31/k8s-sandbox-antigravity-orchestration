@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     sandbox_warmpool: str = "agy-cluster-dev-pool"
     sandbox_router_url: str = "http://sandbox-router.agent-sandbox-system.svc.cluster.local:8080"
     sandbox_mcp_port: int = Field(default=8000, ge=1, le=65535)
+    sandbox_mcp_path: str = "/mcp"
+    sandbox_workspace_dir: str = "/workspace/repo"
     sandbox_api_version: str = "v1beta1"
 
     brain_image: str = "agy-brain:latest"
@@ -42,3 +44,9 @@ class Settings(BaseSettings):
     @classmethod
     def strip_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/")
+
+    @field_validator("sandbox_mcp_path")
+    @classmethod
+    def ensure_leading_slash(cls, value: str) -> str:
+        stripped = value.strip() or "/mcp"
+        return stripped if stripped.startswith("/") else f"/{stripped}"

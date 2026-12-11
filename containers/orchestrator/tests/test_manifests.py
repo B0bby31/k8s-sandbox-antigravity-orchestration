@@ -31,6 +31,31 @@ def test_build_mcp_config_strips_trailing_slash_and_sets_headers():
     }
 
 
+def test_build_mcp_config_and_instruction_support_alternative_hands():
+    settings = Settings(
+        sandbox_mcp_port=8080,
+        sandbox_mcp_path="/v1/mcp",
+        sandbox_workspace_dir="/home/gem/repo",
+    )
+    cfg = build_mcp_config(
+        router_url=settings.sandbox_router_url,
+        hands_sandbox_id="aio-sandbox-1",
+        sandbox_namespace=settings.sandbox_namespace,
+        sandbox_port=settings.sandbox_mcp_port,
+        mcp_path=settings.sandbox_mcp_path,
+    )
+    assert cfg["mcpServers"]["sandbox"]["serverUrl"].endswith("/v1/mcp")
+    assert cfg["mcpServers"]["sandbox"]["headers"]["X-Sandbox-Port"] == "8080"
+
+    instruction = build_task_instruction(
+        "Update deployment",
+        "feat",
+        "abcd1234",
+        workspace_dir=settings.sandbox_workspace_dir,
+    )
+    assert "/home/gem/repo" in instruction
+
+
 def test_build_task_configmap_contains_mcp_config_and_policy():
     mcp_cfg = build_mcp_config("http://router:8080", "hands-1", "agent-sandboxes", 8000)
     cm = build_task_configmap(

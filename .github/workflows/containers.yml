@@ -60,11 +60,30 @@ jobs:
         working-directory: containers/agy-brain/cmd/brain-runner
         run: go test -v -race ./...
 
+  test-agy-hands:
+    name: Test agy-hands (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install agy-hands dependencies
+        run: pip install -e "./containers/agy-hands[dev]"
+
+      - name: Run agy-hands unit tests
+        run: pytest -v containers/agy-hands/tests
+
   build-and-push:
     name: Build & push (${{ matrix.name }})
     needs:
       - test-orchestrator
       - test-agy-brain
+      - test-agy-hands
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -77,6 +96,8 @@ jobs:
             context: containers/orchestrator
           - name: agy-brain
             context: containers/agy-brain
+          - name: agy-hands
+            context: containers/agy-hands
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

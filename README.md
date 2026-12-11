@@ -12,7 +12,7 @@ Each task splits reasoning ("Brain") from execution ("Hands") across two separat
    - Spawns an ephemeral **Brain Sandbox** (`agents.x-k8s.io/v1beta1` `Sandbox`) in `agent-orchestrator` that seeds its `emptyDir` home from the `agy-oauth-bundle` Secret and executes `agy -p`.
    - Waits for the Brain pod to reach `Succeeded`/`Failed`, collects logs, and tears down both sandboxes and the ephemeral ConfigMap.
 2. **Brain (`containers/agy-brain/`, implemented):** Rootless distroless container (`gcr.io/distroless/cc-debian13:nonroot`) packaging `agy` and a static Go entrypoint (`brain-runner`). Has no shell, Python, or package manager, hard-denies local/web tools via `/app/settings.json`, and executes reasoning turns exclusively over MCP.
-3. **Hands (`agy-hands`, planned):** Container image running a lightweight MCP server with `git`, `gh`, and `kubectl` scoped to `/workspace/repo`.
+3. **Hands (`containers/agy-hands/`, implemented):** Hardened non-root Debian Slim container running a stateless Streamable HTTP MCP server (`mcp>=2.0.0`) with workspace-confined tools (`run_command`, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`) and `git`, `gh`, `kubectl`, `helm`, `jq`, and `ripgrep`. Can be swapped out for other Streamable HTTP MCP sandbox images such as `ghcr.io/agent-infra/sandbox`.
 
 ### Bundled in Container vs. Static ConfigMap
 
@@ -58,6 +58,8 @@ pytest -v containers/orchestrator/tests
 | `SANDBOX_WARMPOOL` | `agy-cluster-dev-pool` | `SandboxWarmPool` name for Hands Sandboxes |
 | `SANDBOX_ROUTER_URL` | `http://sandbox-router.agent-sandbox-system.svc.cluster.local:8080` | Base URL for `sandbox-router` |
 | `SANDBOX_MCP_PORT` | `8000` | Port exposed by the Hands MCP server |
+| `SANDBOX_MCP_PATH` | `/mcp` | Path of the Hands Streamable HTTP MCP endpoint |
+| `SANDBOX_WORKSPACE_DIR` | `/workspace/repo` | Repository path inside the Hands container passed to the Brain prompt |
 | `SANDBOX_API_VERSION` | `v1beta1` | API version of `agents.x-k8s.io` `Sandbox` CRs |
 | `BRAIN_IMAGE` | `agy-brain:latest` | Container image used for Brain Sandboxes |
 | `BRAIN_MODEL` | *(unset)* | Optional `agy --model` override (`AGY_MODEL`) |
@@ -243,12 +245,108 @@ kubectl run agy-oauth-bootstrap -it --rm -n agent-orchestrator \
 - `OAUTH_UPLOAD_TO_K8S` (`auto` default, `true`, or `false`) — `auto` uploads whenever an in-cluster ServiceAccount or `KUBE_API_SERVER` is present, and otherwise leaves OAuth files in `$HOME` (e.g., for local `docker run -it --rm -v "$(pwd)/oauth-tmp:/home/agy" ... auth`).
 - `KUBE_API_SERVER`, `KUBE_BEARER_TOKEN`, `KUBE_CA_CERT` (optional), `KUBE_INSECURE_SKIP_TLS_VERIFY` (optional) — Allow `brain-runner auth` to upload directly from a local `docker run` session.
 
+## Hands Container (`containers/agy-hands`)
+
+`agy-hands` runs as non-root UID/GID `1000:1000` on `debian:trixie-slim`, exposing a stateless Streamable HTTP MCP server (`mcp.server.mcpserver.MCPServer`) at `/mcp` on port `8000` alongside a `/healthz` readiness endpoint.
+
+### Exposed MCP Tools & Tooling
+
+- **MCP tools (confined to `WORKSPACE_ROOT`):** `run_command`, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`.
+- **Installed CLI tools:** `git`, `gh`, `kubectl`, `helm`, `jq`, `rg` (`ripgrep`), `openssh-client`, `curl`, `python3.13`.
+- **Startup bootstrap:** Configures `git` author/email + `safe.directory`, runs `gh auth setup-git` when `GH_TOKEN`/`GITHUB_TOKEN` is set, and clones `REPO_URL` into `REPO_DIR` before serving `/healthz`.
+
+### Configuration Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WORKSPACE_ROOT` | `/workspace` | Root directory enforced by file/search/command tools |
+| `REPO_DIR` | `/workspace/repo` | Target clone directory and default command working directory |
+| `REPO_URL` | *(unset)* | Git repository URL cloned on startup when `.git` is absent |
+| `REPO_BRANCH` | *(unset)* | Optional branch/tag passed to `git clone --branch` |
+| `GIT_AUTHOR_NAME` | `Antigravity Agent` | Global `git user.name` |
+| `GIT_AUTHOR_EMAIL` | `agy-bot@users.noreply.github.com` | Global `git user.email` |
+| `MCP_HOST` | `0.0.0.0` | HTTP bind host |
+| `MCP_PORT` | `8000` | HTTP listen port |
+| `MCP_PATH` | `/mcp` | Streamable HTTP MCP endpoint path |
+| `COMMAND_TIMEOUT_SECONDS` | `120` | Maximum timeout per `run_command` invocation |
+| `MAX_OUTPUT_BYTES` | `65536` | UTF-8 output truncation limit per tool response |
+| `LOG_LEVEL` | `INFO` | Python logging level |
+
+### Build & Local Unit Tests
+
+```bash
+docker build -t ghcr.io/b0bby31/k8s-sandbox-antigravity-orchestration/agy-hands:latest containers/agy-hands
+pip install -e "./containers/agy-hands[dev]"
+pytest -v containers/agy-hands/tests
+```
+
+### `SandboxTemplate` & `SandboxWarmPool` Example
+
+```yaml
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: agy-cluster-dev-template
+  namespace: agent-sandboxes
+spec:
+  podTemplate:
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: hands
+          image: ghcr.io/b0bby31/k8s-sandbox-antigravity-orchestration/agy-hands:latest
+          envFrom:
+            - secretRef:
+                name: agy-sandbox-creds # GH_TOKEN
+          env:
+            - name: REPO_URL
+              value: https://github.com/<your-user>/<your-cluster-repo>.git
+          ports:
+            - containerPort: 8000
+              name: mcp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          emptyDir: {}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: agy-cluster-dev-pool
+  namespace: agent-sandboxes
+spec:
+  replicas: 1
+  sandboxTemplateRef:
+    name: agy-cluster-dev-template
+```
+
+### Using Alternative Hands Containers (e.g., `agent-infra/sandbox`)
+
+Because `agy-brain` communicates with Hands solely over Streamable HTTP MCP (`mcp(sandbox/*)`), you can swap `agy-hands` for another MCP sandbox image such as [`ghcr.io/agent-infra/sandbox`](https://github.com/agent-infra/sandbox) without modifying `agy-brain`:
+
+1. Point the orchestrator to the alternative image's MCP endpoint and workspace path:
+   - `SANDBOX_MCP_PORT=8080`
+   - `SANDBOX_MCP_PATH=/mcp`
+   - `SANDBOX_WORKSPACE_DIR=/home/gem/repo` *(or whichever directory your `SandboxTemplate` clones into)*
+2. Account for container-specific differences in `SandboxTemplate`:
+   - `agent-infra/sandbox` bundles Chromium, VNC, and VSCode, so it requires `seccompProfile: Unconfined` (or a custom seccomp profile permitting browser sandboxing), higher memory/CPU limits, and a `/dev/shm` `emptyDir` (`medium: Memory`).
+   - It does not automatically clone `REPO_URL` or bundle `gh`/`kubectl`/`helm` out of the box—add an `initContainer` to clone your repo and install/mount any extra CLI tools if your workflow needs them.
+
 ## Published Images (GHCR)
 
 [`.github/workflows/containers.yml`](.github/workflows/containers.yml) runs Python and Go unit tests and builds/pushes multi-architecture (`linux/amd64`, `linux/arm64`) images to GitHub Container Registry:
 
 - `ghcr.io/b0bby31/k8s-sandbox-antigravity-orchestration/orchestrator`
 - `ghcr.io/b0bby31/k8s-sandbox-antigravity-orchestration/agy-brain`
+- `ghcr.io/b0bby31/k8s-sandbox-antigravity-orchestration/agy-hands`
 
 ### Workflow Triggers
 

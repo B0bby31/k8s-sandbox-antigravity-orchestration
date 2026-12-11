@@ -92,6 +92,7 @@ class TaskOrchestrator:
             hands_sandbox_id=hands_sandbox_id,
             sandbox_namespace=self.settings.sandbox_namespace,
             sandbox_port=self.settings.sandbox_mcp_port,
+            mcp_path=self.settings.sandbox_mcp_path,
         )
         policy_markdown = self.read_policy()
         cm_body = build_task_configmap(cm_name, task_id, mcp_config, policy_markdown)
@@ -101,7 +102,12 @@ class TaskOrchestrator:
             body=cm_body,
         )
 
-        task_instruction = build_task_instruction(prompt, branch_prefix, task_id)
+        task_instruction = build_task_instruction(
+            prompt,
+            branch_prefix,
+            task_id,
+            workspace_dir=self.settings.sandbox_workspace_dir,
+        )
         sandbox_manifest = build_brain_sandbox_manifest(
             settings=self.settings,
             task_id=task_id,
