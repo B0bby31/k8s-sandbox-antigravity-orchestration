@@ -175,7 +175,7 @@ class WorkspaceTools:
             current_path = Path(current_root)
             depth = len(current_path.relative_to(base).parts)
             dirnames[:] = sorted(d for d in dirnames if d != ".git")
-            if depth >= max_depth:
+            if depth >= max_depth - 1:
                 dirnames[:] = []
 
             for fname in sorted(filenames):

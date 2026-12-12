@@ -88,7 +88,7 @@ def test_search_files_finds_matches_and_skips_git(tmp_path: Path):
 
 
 def test_run_command_capture_timeout_and_truncation(tmp_path: Path):
-    tools = _make_tools(tmp_path, max_output_bytes=64, command_timeout_seconds=1)
+    tools = _make_tools(tmp_path, max_output_bytes=1024, command_timeout_seconds=1)
 
     res = tools.run_command("printf 'hello'; printf 'err' >&2")
     assert res["exit_code"] == 0
@@ -96,10 +96,10 @@ def test_run_command_capture_timeout_and_truncation(tmp_path: Path):
     assert res["stdout"] == "hello"
     assert res["stderr"] == "err"
 
-    big = tools.run_command("python3 -c \"print('x' * 300)\"")
+    big = tools.run_command("python3 -c \"print('x' * 2000)\"")
     assert big["exit_code"] == 0
     assert big["stdout"].endswith("...[truncated]")
-    assert len(big["stdout"].encode("utf-8")) <= 64
+    assert len(big["stdout"].encode("utf-8")) <= 1024
 
     timed = tools.run_command("sleep 3", timeout_seconds=1)
     assert timed["timed_out"] is True
