@@ -9,8 +9,8 @@ Each task splits reasoning ("Brain") from execution ("Hands") across two separat
 1. **Orchestrator (`containers/orchestrator/`, implemented):** Lightweight FastAPI dispatcher running in `agent-orchestrator`. Holds no Google OAuth credentials and no `agy` binary. On `POST /tasks`, it:
    - Claims an isolated **Hands Sandbox** from a `SandboxWarmPool` in `agent-sandboxes` via `k8s-agent-sandbox`.
    - Creates an ephemeral per-task `ConfigMap` (`task-cfg-<task_id>`) containing `mcp_config.json` (routing exclusively to the claimed `hands.sandbox_id` through `sandbox-router`) and `GEMINI.md`.
-   - Spawns an ephemeral **Brain Sandbox** (`agents.x-k8s.io/v1beta1` `Sandbox`) in `agent-orchestrator` that seeds its `emptyDir` home from the `agy-oauth-bundle` Secret and executes `agy -p`.
-   - Waits for the Brain pod to reach `Succeeded`/`Failed`, collects logs, and tears down both sandboxes and the ephemeral ConfigMap.
+   - Spawns an ephemeral **Brain Job** (`batch/v1` `Job`, `backoffLimit: 0`) in `agent-orchestrator` that seeds its `emptyDir` home from the `agy-oauth-bundle` Secret and executes `agy -p`.
+   - Waits for the Brain pod to reach `Succeeded`/`Failed`, collects logs, and tears down the Brain Job (with `Background` propagation), Hands Sandbox, and ephemeral ConfigMap.
 2. **Brain (`containers/agy-brain/`, implemented):** Rootless distroless container (`gcr.io/distroless/cc-debian13:nonroot`) packaging `agy` and a static Go entrypoint (`brain-runner`). Has no shell, Python, or package manager, hard-denies local/web tools via `/app/settings.json`, and executes reasoning turns exclusively over MCP.
 3. **Hands (`containers/agy-hands/`, implemented):** Hardened non-root Debian Slim container running a stateless Streamable HTTP MCP server (`mcp>=2.0.0`) with workspace-confined tools (`run_command`, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`) and `git`, `gh`, `kubectl`, `helm`, `jq`, and `ripgrep`. Can be swapped out for other Streamable HTTP MCP sandbox images such as `ghcr.io/agent-infra/sandbox`.
 
@@ -19,7 +19,7 @@ Each task splits reasoning ("Brain") from execution ("Hands") across two separat
 Unlike the initial draft manifests, the Python application (`orchestrator`) and the Brain execution policy (`policies/GEMINI.md`) are baked directly into the orchestrator container image instead of being mounted from a static Kubernetes `ConfigMap`:
 
 - **Versioned & testable:** Code and dependencies (`fastapi`, `uvicorn`, `kubernetes`, `k8s-agent-sandbox`) are packaged together and tested as a single immutable image.
-- **No external ConfigMap coupling:** Each spawned Brain Sandbox receives its `GEMINI.md` and `mcp_config.json` inside its own ephemeral per-task `ConfigMap` (`task-cfg-<task_id>`), with no dependency on a static HelmRelease ConfigMap name.
+- **No external ConfigMap coupling:** Each spawned Brain Job receives its `GEMINI.md` and `mcp_config.json` inside its own ephemeral per-task `ConfigMap` (`task-cfg-<task_id>`), with no dependency on a static HelmRelease ConfigMap name.
 - **Override-friendly:** Set `POLICY_FILE` if you want to mount a custom `GEMINI.md` at runtime without rebuilding the image.
 
 ## Orchestrator Container (`containers/orchestrator`)
@@ -53,15 +53,14 @@ pytest -v containers/orchestrator/tests
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ORCHESTRATOR_NAMESPACE` | `agent-orchestrator` | Namespace where Brain Sandboxes and per-task ConfigMaps are created |
+| `ORCHESTRATOR_NAMESPACE` | `agent-orchestrator` | Namespace where Brain Jobs and per-task ConfigMaps are created |
 | `SANDBOX_NAMESPACE` | `agent-sandboxes` | Namespace where Hands `SandboxClaim`s are created |
 | `SANDBOX_WARMPOOL` | `agy-cluster-dev-pool` | `SandboxWarmPool` name for Hands Sandboxes |
 | `SANDBOX_ROUTER_URL` | `http://sandbox-router.agent-sandbox-system.svc.cluster.local:8080` | Base URL for `sandbox-router` |
 | `SANDBOX_MCP_PORT` | `8000` | Port exposed by the Hands MCP server |
 | `SANDBOX_MCP_PATH` | `/mcp` | Path of the Hands Streamable HTTP MCP endpoint |
 | `SANDBOX_WORKSPACE_DIR` | `/workspace/repo` | Repository path inside the Hands container passed to the Brain prompt |
-| `SANDBOX_API_VERSION` | `v1beta1` | API version of `agents.x-k8s.io` `Sandbox` CRs |
-| `BRAIN_IMAGE` | `agy-brain:latest` | Container image used for Brain Sandboxes |
+| `BRAIN_IMAGE` | `agy-brain:latest` | Container image used for Brain Jobs |
 | `BRAIN_MODEL` | *(unset)* | Optional `agy --model` override (`AGY_MODEL`) |
 | `BRAIN_EFFORT` | *(unset)* | Optional `agy --effort` override (`AGY_EFFORT`) |
 | `BRAIN_OUTPUT_FORMAT` | *(unset)* | Optional `agy --output-format` override (`AGY_OUTPUT_FORMAT`) |
@@ -70,9 +69,9 @@ pytest -v containers/orchestrator/tests
 | `TASK_TIMEOUT_SECONDS` | `900` | Default per-task timeout (`30`–`7200`) |
 | `SANDBOX_READY_TIMEOUT_SECONDS` | `180` | WarmPool claim readiness timeout (`10`–`1800`) |
 | `POLL_INTERVAL_SECONDS` | `3.0` | Poll interval while waiting for Brain pod completion |
-| `SAFETY_TTL_BUFFER_SECONDS` | `300` | Extra TTL buffer added to `shutdown_after_seconds` / `shutdownTime` |
-| `BRAIN_RUN_AS_USER` | `65532` | UID for Brain Sandbox pod securityContext (distroless `nonroot`) |
-| `BRAIN_RUN_AS_GROUP` | `65532` | GID / fsGroup for Brain Sandbox pod securityContext (distroless `nonroot`) |
+| `SAFETY_TTL_BUFFER_SECONDS` | `300` | Extra TTL buffer added to Hands `shutdown_after_seconds` and Brain Job `activeDeadlineSeconds` / `ttlSecondsAfterFinished` |
+| `BRAIN_RUN_AS_USER` | `65532` | UID for Brain Job pod securityContext (distroless `nonroot`) |
+| `BRAIN_RUN_AS_GROUP` | `65532` | GID / fsGroup for Brain Job pod securityContext (distroless `nonroot`) |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 
 ### `bjw-s/app-template` HelmRelease Example
@@ -115,7 +114,6 @@ spec:
               SANDBOX_NAMESPACE: agent-sandboxes
               SANDBOX_WARMPOOL: agy-cluster-dev-pool
               SANDBOX_ROUTER_URL: http://sandbox-router.agent-sandbox-system.svc.cluster.local:8080
-              SANDBOX_API_VERSION: v1beta1
               BRAIN_IMAGE: ghcr.io/b0bby31/k8s-sandbox-antigravity-orchestration/agy-brain:latest
               OAUTH_SECRET_NAME: agy-oauth-bundle
             probes:
@@ -157,8 +155,8 @@ spec:
           enabled: true
           type: Role
           rules:
-            - apiGroups: ["agents.x-k8s.io"]
-              resources: ["sandboxes"]
+            - apiGroups: ["batch"]
+              resources: ["jobs"]
               verbs: ["create", "get", "list", "watch", "delete"]
             - apiGroups: [""]
               resources: ["configmaps"]
@@ -205,7 +203,7 @@ roleRef:
 
 #### RBAC Notes (`k8s-agent-sandbox >= 1.0.14`)
 
-- **`agent-orchestrator` `Role` / `RoleBinding`:** Rendered by `values.rbac` in the `HelmRelease`, paired with `pod.automountServiceAccountToken: true` (which `bjw-s/app-template` disables by default) and `serviceAccount.orchestrator.forceRename: orchestrator-api`. Grants `agents.x-k8s.io` `sandboxes` (`create`, `get`, `list`, `watch`, `delete`), core `configmaps` (`create`, `get`, `delete`), and core `pods` + `pods/log` (`get`, `list`, `watch`).
+- **`agent-orchestrator` `Role` / `RoleBinding`:** Rendered by `values.rbac` in the `HelmRelease`, paired with `pod.automountServiceAccountToken: true` (which `bjw-s/app-template` disables by default) and `serviceAccount.orchestrator.forceRename: orchestrator-api`. Grants `batch` `jobs` (`create`, `get`, `list`, `watch`, `delete`), core `configmaps` (`create`, `get`, `delete`), and core `pods` + `pods/log` (`get`, `list`, `watch`).
 - **`agent-sandboxes` `Role` / `RoleBinding`:** Declared as standalone manifests alongside the `HelmRelease` because `values.rbac` only creates `Role`/`RoleBinding` objects in the release namespace (`agent-orchestrator`), avoiding widening permissions to a `ClusterRole`. Grants `extensions.agents.x-k8s.io` `sandboxclaims` (`create`, `get`, `list`, `watch`, `delete`) and `agents.x-k8s.io` `sandboxes` (`get`, `list`, `watch`) to `system:serviceaccount:agent-orchestrator:orchestrator-api`.
 
 ## Brain Container (`containers/agy-brain`)

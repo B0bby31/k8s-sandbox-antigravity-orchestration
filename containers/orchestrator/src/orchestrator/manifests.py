@@ -1,14 +1,12 @@
-"""Builders for per-task ConfigMaps, MCP configs, and Brain Sandbox manifests."""
+"""Builders for per-task ConfigMaps, MCP configs, and Brain Job manifests."""
 
 import json
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from kubernetes import client as k8s_client
 
 from .config import Settings
 
-SANDBOX_API_GROUP = "agents.x-k8s.io"
 MANAGED_BY_LABEL = "agent-orchestrator"
 BRAIN_RUNNER_BIN = "/usr/local/bin/brain-runner"
 
@@ -42,7 +40,7 @@ def build_task_instruction(
     task_id: str,
     workspace_dir: str = "/workspace/repo",
 ) -> str:
-    """Build the task prompt passed to the Brain Sandbox agent."""
+    """Build the task prompt passed to the Brain Job agent."""
     return (
         f"Using ONLY the 'sandbox' MCP tools on {workspace_dir}: "
         f"1) pull latest main, 2) create branch {branch_prefix}/{task_id}, "
@@ -74,21 +72,17 @@ def build_task_configmap(
     )
 
 
-def build_brain_sandbox_manifest(
+def build_brain_job_manifest(
     settings: Settings,
     task_id: str,
     brain_name: str,
     cm_name: str,
     task_instruction: str,
     timeout_seconds: int,
-    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build a restricted PSS-compliant Sandbox CR for the ephemeral Brain pod."""
-    current_time = now or datetime.now(UTC)
-    shutdown_time = current_time + timedelta(
-        seconds=timeout_seconds + settings.safety_ttl_buffer_seconds
-    )
-    shutdown_time_str = shutdown_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """Build a restricted PSS-compliant batch/v1 Job manifest for the ephemeral Brain pod."""
+    active_deadline_seconds = timeout_seconds + settings.safety_ttl_buffer_seconds
+    ttl_seconds_after_finished = max(settings.safety_ttl_buffer_seconds, 60)
 
     pod_labels = {
         "task-id": task_id,
@@ -114,19 +108,18 @@ def build_brain_sandbox_manifest(
         agy_env.append({"name": "AGY_OUTPUT_FORMAT", "value": settings.brain_output_format})
 
     return {
-        "apiVersion": f"{SANDBOX_API_GROUP}/{settings.sandbox_api_version}",
-        "kind": "Sandbox",
+        "apiVersion": "batch/v1",
+        "kind": "Job",
         "metadata": {
             "name": brain_name,
             "namespace": settings.orchestrator_namespace,
             "labels": pod_labels,
         },
         "spec": {
-            "failedPodPolicy": "Retain",
-            "service": False,
-            "shutdownPolicy": "Delete",
-            "shutdownTime": shutdown_time_str,
-            "podTemplate": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": active_deadline_seconds,
+            "ttlSecondsAfterFinished": ttl_seconds_after_finished,
+            "template": {
                 "metadata": {
                     "labels": pod_labels,
                 },
