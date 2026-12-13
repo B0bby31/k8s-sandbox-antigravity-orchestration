@@ -6,6 +6,8 @@ ARG TARGETARCH
 ARG KUBECTL_VERSION="v1.32.3"
 ARG HELM_VERSION="v3.17.2"
 
+ENV DEBIAN_FRONTEND=noninteractive
+
 RUN apt-get update \
     && apt-get install --no-install-recommends -y \
         ca-certificates \
@@ -57,16 +59,7 @@ RUN /opt/venv/bin/pip install --no-cache-dir . \
 
 FROM debian:trixie-slim AS runtime
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    HOME="/home/hands" \
-    PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin" \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    WORKSPACE_ROOT="/workspace" \
-    REPO_DIR="/workspace/repo" \
-    MCP_HOST="0.0.0.0" \
-    MCP_PORT="8000" \
-    MCP_PATH="/mcp"
+ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y \
@@ -79,10 +72,20 @@ RUN apt-get update \
         python3.13 \
         ripgrep \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 1000 hands \
-    && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/hands --shell /bin/bash hands \
+    && /usr/sbin/groupadd --gid 1000 hands \
+    && /usr/sbin/useradd --uid 1000 --gid 1000 --create-home --home-dir /home/hands --shell /bin/bash hands \
     && mkdir -p /workspace \
     && chown -R 1000:1000 /workspace /home/hands
+
+ENV HOME="/home/hands" \
+    PATH="/opt/venv/bin:/usr/local/bin:/usr/bin:/bin" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    WORKSPACE_ROOT="/workspace" \
+    REPO_DIR="/workspace/repo" \
+    MCP_HOST="0.0.0.0" \
+    MCP_PORT="8000" \
+    MCP_PATH="/mcp"
 
 COPY --from=py-builder --chown=1000:1000 /opt/venv /opt/venv
 COPY --from=cli-fetcher --chmod=0555 /out/kubectl /usr/local/bin/kubectl

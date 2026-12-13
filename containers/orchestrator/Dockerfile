@@ -23,6 +23,10 @@ RUN /opt/venv/bin/pip install --no-cache-dir . \
     && find /opt/venv -type d -name "__pycache__" -exec rm -rf {} + \
     && chmod -R a+rX /opt/venv
 
+COPY policies/GEMINI.md /app/policies/GEMINI.md
+RUN chmod 0755 /app /app/policies \
+    && chmod 0444 /app/policies/GEMINI.md
+
 
 FROM gcr.io/distroless/python3-debian13:nonroot
 
@@ -34,7 +38,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY --from=builder --chown=65532:65532 /opt/venv /opt/venv
-COPY --chown=65532:65532 --chmod=0444 policies/GEMINI.md /app/policies/GEMINI.md
+COPY --from=builder --chown=65532:65532 /app/policies /app/policies
 
 USER 65532:65532
 

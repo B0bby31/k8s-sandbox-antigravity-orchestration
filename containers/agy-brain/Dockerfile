@@ -11,6 +11,10 @@ RUN go test -v ./... \
     && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
        go build -trimpath -ldflags="-s -w" -o /out/brain-runner .
 
+COPY settings.json /out/app/settings.json
+RUN chmod 0755 /out/app \
+    && chmod 0444 /out/app/settings.json
+
 
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS agy-fetcher
 
@@ -75,7 +79,7 @@ WORKDIR /home/agy
 
 COPY --from=agy-fetcher --chown=65532:65532 --chmod=0555 /out/agy /usr/local/bin/agy
 COPY --from=runner-builder --chown=65532:65532 --chmod=0555 /out/brain-runner /usr/local/bin/brain-runner
-COPY --chown=65532:65532 --chmod=0444 settings.json /app/settings.json
+COPY --from=runner-builder --chown=65532:65532 /out/app /app
 
 USER 65532:65532
 
