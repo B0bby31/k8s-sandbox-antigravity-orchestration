@@ -1,11 +1,10 @@
 """Unit tests for orchestrator.manifests."""
 
 import json
-from datetime import UTC, datetime
 
 from orchestrator.config import Settings
 from orchestrator.manifests import (
-    build_brain_sandbox_manifest,
+    build_brain_job_manifest,
     build_mcp_config,
     build_task_configmap,
     build_task_instruction,
@@ -72,33 +71,30 @@ def test_build_task_configmap_contains_mcp_config_and_policy():
     assert cm.data["GEMINI.md"] == "# Policy\nUse MCP only.\n"
 
 
-def test_build_brain_sandbox_manifest_v1beta1_and_restricted_pss():
+def test_build_brain_job_manifest_batch_v1_and_restricted_pss():
     settings = Settings()
-    fixed_now = datetime(2026, 12, 11, 15, 0, 0, tzinfo=UTC)
     instruction = build_task_instruction("Add liveness probe", "feat", "1234abcd")
 
-    manifest = build_brain_sandbox_manifest(
+    manifest = build_brain_job_manifest(
         settings=settings,
         task_id="1234abcd",
         brain_name="agy-brain-1234abcd",
         cm_name="task-cfg-1234abcd",
         task_instruction=instruction,
         timeout_seconds=900,
-        now=fixed_now,
     )
 
-    assert manifest["apiVersion"] == "agents.x-k8s.io/v1beta1"
-    assert manifest["kind"] == "Sandbox"
+    assert manifest["apiVersion"] == "batch/v1"
+    assert manifest["kind"] == "Job"
     assert manifest["metadata"]["name"] == "agy-brain-1234abcd"
     assert manifest["metadata"]["namespace"] == "agent-orchestrator"
 
     spec = manifest["spec"]
-    assert spec["failedPodPolicy"] == "Retain"
-    assert spec["service"] is False
-    assert spec["shutdownPolicy"] == "Delete"
-    assert spec["shutdownTime"] == "2026-12-11T15:20:00Z"
+    assert spec["backoffLimit"] == 0
+    assert spec["activeDeadlineSeconds"] == 1200
+    assert spec["ttlSecondsAfterFinished"] == 300
 
-    pod_tmpl = spec["podTemplate"]
+    pod_tmpl = spec["template"]
     assert pod_tmpl["metadata"]["labels"] == {
         "task-id": "1234abcd",
         "role": "brain",
@@ -152,13 +148,13 @@ def test_build_brain_sandbox_manifest_v1beta1_and_restricted_pss():
     assert main_mounts == {"agy-home": "/home/agy", "tmp": "/tmp"}
 
 
-def test_build_brain_sandbox_manifest_includes_optional_agy_env():
+def test_build_brain_job_manifest_includes_optional_agy_env():
     settings = Settings(
         brain_model="gemini-4-neon-high",
         brain_effort="high",
         brain_output_format="json",
     )
-    manifest = build_brain_sandbox_manifest(
+    manifest = build_brain_job_manifest(
         settings=settings,
         task_id="efgh5678",
         brain_name="agy-brain-efgh5678",
@@ -166,7 +162,7 @@ def test_build_brain_sandbox_manifest_includes_optional_agy_env():
         task_instruction="Check manifests",
         timeout_seconds=120,
     )
-    main_c = manifest["spec"]["podTemplate"]["spec"]["containers"][0]
+    main_c = manifest["spec"]["template"]["spec"]["containers"][0]
     assert main_c["env"] == [
         {"name": "HOME", "value": "/home/agy"},
         {"name": "TASK_PROMPT", "value": "Check manifests"},
@@ -177,9 +173,9 @@ def test_build_brain_sandbox_manifest_includes_optional_agy_env():
     ]
 
 
-def test_build_brain_sandbox_manifest_respects_custom_api_version():
-    settings = Settings(sandbox_api_version="v1alpha1")
-    manifest = build_brain_sandbox_manifest(
+def test_build_brain_job_manifest_enforces_min_ttl_after_finished():
+    settings = Settings(safety_ttl_buffer_seconds=0)
+    manifest = build_brain_job_manifest(
         settings=settings,
         task_id="abcd1234",
         brain_name="agy-brain-abcd1234",
@@ -187,4 +183,5 @@ def test_build_brain_sandbox_manifest_respects_custom_api_version():
         task_instruction="Do work",
         timeout_seconds=60,
     )
-    assert manifest["apiVersion"] == "agents.x-k8s.io/v1alpha1"
+    assert manifest["spec"]["activeDeadlineSeconds"] == 60
+    assert manifest["spec"]["ttlSecondsAfterFinished"] == 60

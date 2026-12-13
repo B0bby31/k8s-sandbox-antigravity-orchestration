@@ -48,7 +48,7 @@ def test_create_task_returns_200_on_succeeded(tmp_path: Path):
     orch.run_task.return_value = TaskResult(
         task_id="a1b2c3d4",
         hands_sandbox_id="hands-abc",
-        brain_sandbox_name="agy-brain-a1b2c3d4",
+        brain_job_name="agy-brain-a1b2c3d4",
         phase="Succeeded",
         logs="Opened PR #12",
     )
@@ -62,6 +62,7 @@ def test_create_task_returns_200_on_succeeded(tmp_path: Path):
         assert resp.status_code == 200
         body = resp.json()
         assert body["task_id"] == "a1b2c3d4"
+        assert body["brain_job_name"] == "agy-brain-a1b2c3d4"
         assert body["phase"] == "Succeeded"
         orch.run_task.assert_called_once_with("Enable TLS on ingress", "feat/k8s", None)
 
@@ -72,7 +73,7 @@ def test_create_task_returns_500_on_failed_phase(tmp_path: Path):
     orch.run_task.return_value = TaskResult(
         task_id="deadbeef",
         hands_sandbox_id="hands-xyz",
-        brain_sandbox_name="agy-brain-deadbeef",
+        brain_job_name="agy-brain-deadbeef",
         phase="Failed",
         logs="agy error",
     )
@@ -87,7 +88,7 @@ def test_create_task_returns_500_on_failed_phase(tmp_path: Path):
 def test_create_task_returns_504_on_timeout(tmp_path: Path):
     settings = _make_settings(tmp_path)
     orch = MagicMock()
-    orch.run_task.side_effect = TimeoutError("Brain sandbox agy-brain-1 timed out")
+    orch.run_task.side_effect = TimeoutError("Brain job agy-brain-1 timed out")
     app = create_app(settings=settings, orchestrator=orch)
 
     with TestClient(app) as client:

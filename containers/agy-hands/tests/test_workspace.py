@@ -1,5 +1,6 @@
 """Unit tests for agy_hands.workspace."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -88,7 +89,7 @@ def test_search_files_finds_matches_and_skips_git(tmp_path: Path):
 
 
 def test_run_command_capture_timeout_and_truncation(tmp_path: Path):
-    tools = _make_tools(tmp_path, max_output_bytes=1024, command_timeout_seconds=1)
+    tools = _make_tools(tmp_path, max_output_bytes=1024, command_timeout_seconds=10)
 
     res = tools.run_command("printf 'hello'; printf 'err' >&2")
     assert res["exit_code"] == 0
@@ -104,3 +105,15 @@ def test_run_command_capture_timeout_and_truncation(tmp_path: Path):
     timed = tools.run_command("sleep 3", timeout_seconds=1)
     assert timed["timed_out"] is True
     assert timed["exit_code"] == -1
+
+
+def test_run_command_preserves_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    custom_bin = tmp_path / "custom-bin"
+    custom_bin.mkdir()
+    monkeypatch.setenv("PATH", f"{custom_bin}:{os.environ.get('PATH', '')}")
+
+    tools = _make_tools(tmp_path)
+    res = tools.run_command('printf "%s" "$PATH"')
+    assert res["exit_code"] == 0
+    assert res["timed_out"] is False
+    assert str(custom_bin) in res["stdout"].split(":")

@@ -1,4 +1,4 @@
-"""Kubernetes orchestration logic for pairing Brain and Hands Sandboxes."""
+"""Kubernetes orchestration logic for pairing Brain Jobs and Hands Sandboxes."""
 
 import logging
 import time
@@ -15,8 +15,7 @@ from pydantic import BaseModel
 
 from .config import Settings
 from .manifests import (
-    SANDBOX_API_GROUP,
-    build_brain_sandbox_manifest,
+    build_brain_job_manifest,
     build_mcp_config,
     build_task_configmap,
     build_task_instruction,
@@ -30,7 +29,7 @@ class TaskResult(BaseModel):
 
     task_id: str
     hands_sandbox_id: str
-    brain_sandbox_name: str
+    brain_job_name: str
     phase: str
     logs: str
 
@@ -44,24 +43,24 @@ def load_k8s_config() -> None:
 
 
 class TaskOrchestrator:
-    """Manages per-task Sandbox pairs and ephemeral ConfigMaps."""
+    """Manages per-task Brain Jobs, Hands Sandboxes, and ephemeral ConfigMaps."""
 
     def __init__(
         self,
         settings: Settings,
         *,
         core_v1: k8s_client.CoreV1Api | None = None,
-        custom_api: k8s_client.CustomObjectsApi | None = None,
+        batch_v1: k8s_client.BatchV1Api | None = None,
         sandbox_client_factory: Callable[[], SandboxClient] | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self.settings = settings
         self._sleep = sleep_fn
 
-        if core_v1 is None or custom_api is None:
+        if core_v1 is None or batch_v1 is None:
             load_k8s_config()
         self.core_v1 = core_v1 or k8s_client.CoreV1Api()
-        self.custom_api = custom_api or k8s_client.CustomObjectsApi()
+        self.batch_v1 = batch_v1 or k8s_client.BatchV1Api()
 
         if sandbox_client_factory is not None:
             self._sandbox_client_factory = sandbox_client_factory
@@ -83,7 +82,7 @@ class TaskOrchestrator:
         branch_prefix: str,
         timeout_seconds: int,
     ) -> str:
-        """Create the per-task ConfigMap and Brain Sandbox CR in the orchestrator namespace."""
+        """Create the per-task ConfigMap and Brain Job in the orchestrator namespace."""
         brain_name = f"agy-brain-{task_id}"
         cm_name = f"task-cfg-{task_id}"
 
@@ -108,7 +107,7 @@ class TaskOrchestrator:
             task_id,
             workspace_dir=self.settings.sandbox_workspace_dir,
         )
-        sandbox_manifest = build_brain_sandbox_manifest(
+        job_manifest = build_brain_job_manifest(
             settings=self.settings,
             task_id=task_id,
             brain_name=brain_name,
@@ -117,12 +116,9 @@ class TaskOrchestrator:
             timeout_seconds=timeout_seconds,
         )
 
-        self.custom_api.create_namespaced_custom_object(
-            group=SANDBOX_API_GROUP,
-            version=self.settings.sandbox_api_version,
+        self.batch_v1.create_namespaced_job(
             namespace=self.settings.orchestrator_namespace,
-            plural="sandboxes",
-            body=sandbox_manifest,
+            body=job_manifest,
         )
         return brain_name
 
@@ -192,27 +188,25 @@ class TaskOrchestrator:
             self._sleep(self.settings.poll_interval_seconds)
 
         raise TimeoutError(
-            f"Brain sandbox {brain_name} timed out after {timeout_seconds}s"
+            f"Brain job {brain_name} timed out after {timeout_seconds}s"
         )
 
     def cleanup_brain_resources(self, task_id: str) -> None:
-        """Best-effort deletion of the Brain Sandbox CR and per-task ConfigMap."""
+        """Best-effort deletion of the Brain Job (and its pod) and per-task ConfigMap."""
         brain_name = f"agy-brain-{task_id}"
         cm_name = f"task-cfg-{task_id}"
 
         try:
-            self.custom_api.delete_namespaced_custom_object(
-                group=SANDBOX_API_GROUP,
-                version=self.settings.sandbox_api_version,
-                namespace=self.settings.orchestrator_namespace,
-                plural="sandboxes",
+            self.batch_v1.delete_namespaced_job(
                 name=brain_name,
+                namespace=self.settings.orchestrator_namespace,
+                propagation_policy="Background",
             )
         except ApiException as exc:
             if exc.status != 404:
-                logger.warning("Failed deleting Brain Sandbox %s: %s", brain_name, exc)
+                logger.warning("Failed deleting Brain Job %s: %s", brain_name, exc)
         except Exception as exc:
-            logger.warning("Unexpected error deleting Brain Sandbox %s: %s", brain_name, exc)
+            logger.warning("Unexpected error deleting Brain Job %s: %s", brain_name, exc)
 
         try:
             self.core_v1.delete_namespaced_config_map(
@@ -231,7 +225,7 @@ class TaskOrchestrator:
         branch_prefix: str = "feat",
         timeout_seconds: int | None = None,
     ) -> TaskResult:
-        """Claim a Hands Sandbox, spawn a paired Brain Sandbox, wait, and clean up both."""
+        """Claim a Hands Sandbox, spawn a paired Brain Job, wait, and clean up both."""
         task_id = uuid.uuid4().hex[:8]
         effective_timeout = timeout_seconds or self.settings.task_timeout_seconds
         claim_name = f"agy-hands-{task_id}"
@@ -269,7 +263,7 @@ class TaskOrchestrator:
             return TaskResult(
                 task_id=task_id,
                 hands_sandbox_id=hands_sandbox_id,
-                brain_sandbox_name=brain_name,
+                brain_job_name=brain_name,
                 phase=outcome["phase"],
                 logs=outcome["logs"],
             )

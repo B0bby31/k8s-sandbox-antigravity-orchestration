@@ -41,7 +41,7 @@ def _make_pod(name: str, phase: str, reason: str | None = None, message: str | N
 def test_run_task_happy_path_uses_hands_sandbox_id_and_cleans_up(tmp_path: Path):
     settings = _make_settings(tmp_path)
     core_v1 = MagicMock()
-    custom_api = MagicMock()
+    batch_v1 = MagicMock()
     hands = MagicMock()
     hands.sandbox_id = "warm-pool-pod-xyz"
 
@@ -56,7 +56,7 @@ def test_run_task_happy_path_uses_hands_sandbox_id_and_cleans_up(tmp_path: Path)
     orch = TaskOrchestrator(
         settings,
         core_v1=core_v1,
-        custom_api=custom_api,
+        batch_v1=batch_v1,
         sandbox_client_factory=lambda: sbx_client,
         sleep_fn=lambda _: None,
     )
@@ -66,7 +66,7 @@ def test_run_task_happy_path_uses_hands_sandbox_id_and_cleans_up(tmp_path: Path)
     assert result.phase == "Succeeded"
     assert result.logs == "PR opened successfully"
     assert result.hands_sandbox_id == "warm-pool-pod-xyz"
-    assert result.brain_sandbox_name == f"agy-brain-{result.task_id}"
+    assert result.brain_job_name == f"agy-brain-{result.task_id}"
 
     # Verify WarmPool claim included safety TTL
     sbx_client.create_sandbox.assert_called_once()
@@ -81,8 +81,19 @@ def test_run_task_happy_path_uses_hands_sandbox_id_and_cleans_up(tmp_path: Path)
     assert mcp_json["mcpServers"]["sandbox"]["headers"]["X-Sandbox-ID"] == "warm-pool-pod-xyz"
     assert cm_body.data["GEMINI.md"] == "# Policy\nUse sandbox MCP only.\n"
 
-    # Verify cleanup deleted Brain Sandbox, ConfigMap, and terminated Hands claim
-    custom_api.delete_namespaced_custom_object.assert_called_once()
+    # Verify Brain Job was created in orchestrator namespace
+    batch_v1.create_namespaced_job.assert_called_once()
+    job_kwargs = batch_v1.create_namespaced_job.call_args.kwargs
+    assert job_kwargs["namespace"] == settings.orchestrator_namespace
+    assert job_kwargs["body"]["apiVersion"] == "batch/v1"
+    assert job_kwargs["body"]["kind"] == "Job"
+
+    # Verify cleanup deleted Brain Job (with Background propagation), ConfigMap, and terminated Hands claim
+    batch_v1.delete_namespaced_job.assert_called_once_with(
+        name=f"agy-brain-{result.task_id}",
+        namespace=settings.orchestrator_namespace,
+        propagation_policy="Background",
+    )
     core_v1.delete_namespaced_config_map.assert_called_once()
     hands.terminate.assert_called_once()
 
@@ -90,7 +101,7 @@ def test_run_task_happy_path_uses_hands_sandbox_id_and_cleans_up(tmp_path: Path)
 def test_run_task_failed_pod_reads_agy_logs(tmp_path: Path):
     settings = _make_settings(tmp_path)
     core_v1 = MagicMock()
-    custom_api = MagicMock()
+    batch_v1 = MagicMock()
     hands = MagicMock(sandbox_id="hands-2")
     sbx_client = MagicMock()
     sbx_client.create_sandbox.return_value = hands
@@ -103,7 +114,7 @@ def test_run_task_failed_pod_reads_agy_logs(tmp_path: Path):
     orch = TaskOrchestrator(
         settings,
         core_v1=core_v1,
-        custom_api=custom_api,
+        batch_v1=batch_v1,
         sandbox_client_factory=lambda: sbx_client,
         sleep_fn=lambda _: None,
     )
@@ -117,7 +128,7 @@ def test_run_task_failed_pod_reads_agy_logs(tmp_path: Path):
 def test_run_task_failed_init_container_falls_back_to_seed_home_logs(tmp_path: Path):
     settings = _make_settings(tmp_path)
     core_v1 = MagicMock()
-    custom_api = MagicMock()
+    batch_v1 = MagicMock()
     hands = MagicMock(sandbox_id="hands-3")
     sbx_client = MagicMock()
     sbx_client.create_sandbox.return_value = hands
@@ -133,7 +144,7 @@ def test_run_task_failed_init_container_falls_back_to_seed_home_logs(tmp_path: P
     orch = TaskOrchestrator(
         settings,
         core_v1=core_v1,
-        custom_api=custom_api,
+        batch_v1=batch_v1,
         sandbox_client_factory=lambda: sbx_client,
         sleep_fn=lambda _: None,
     )
@@ -148,7 +159,7 @@ def test_run_task_failed_init_container_falls_back_to_seed_home_logs(tmp_path: P
 def test_run_task_timeout_raises_and_cleans_up(tmp_path: Path, monkeypatch):
     settings = _make_settings(tmp_path)
     core_v1 = MagicMock()
-    custom_api = MagicMock()
+    batch_v1 = MagicMock()
     hands = MagicMock(sandbox_id="hands-4")
     sbx_client = MagicMock()
     sbx_client.create_sandbox.return_value = hands
@@ -162,7 +173,7 @@ def test_run_task_timeout_raises_and_cleans_up(tmp_path: Path, monkeypatch):
     orch = TaskOrchestrator(
         settings,
         core_v1=core_v1,
-        custom_api=custom_api,
+        batch_v1=batch_v1,
         sandbox_client_factory=lambda: sbx_client,
         sleep_fn=lambda _: None,
     )
@@ -170,48 +181,48 @@ def test_run_task_timeout_raises_and_cleans_up(tmp_path: Path, monkeypatch):
     with pytest.raises(TimeoutError, match="timed out"):
         orch.run_task("Long task", timeout_seconds=30)
 
-    custom_api.delete_namespaced_custom_object.assert_called_once()
+    batch_v1.delete_namespaced_job.assert_called_once()
     core_v1.delete_namespaced_config_map.assert_called_once()
     hands.terminate.assert_called_once()
 
 
-def test_run_task_cleans_up_when_create_sandbox_cr_fails(tmp_path: Path):
+def test_run_task_cleans_up_when_create_job_fails(tmp_path: Path):
     settings = _make_settings(tmp_path)
     core_v1 = MagicMock()
-    custom_api = MagicMock()
+    batch_v1 = MagicMock()
     hands = MagicMock(sandbox_id="hands-5")
     sbx_client = MagicMock()
     sbx_client.create_sandbox.return_value = hands
 
-    custom_api.create_namespaced_custom_object.side_effect = ApiException(status=403, reason="Forbidden")
+    batch_v1.create_namespaced_job.side_effect = ApiException(status=403, reason="Forbidden")
 
     orch = TaskOrchestrator(
         settings,
         core_v1=core_v1,
-        custom_api=custom_api,
+        batch_v1=batch_v1,
         sandbox_client_factory=lambda: sbx_client,
         sleep_fn=lambda _: None,
     )
 
     with pytest.raises(ApiException):
-        orch.run_task("Fail CR creation")
+        orch.run_task("Fail Job creation")
 
     core_v1.delete_namespaced_config_map.assert_called_once()
-    custom_api.delete_namespaced_custom_object.assert_called_once()
+    batch_v1.delete_namespaced_job.assert_called_once()
     hands.terminate.assert_called_once()
 
 
 def test_cleanup_ignores_404_not_found(tmp_path: Path):
     settings = _make_settings(tmp_path)
     core_v1 = MagicMock()
-    custom_api = MagicMock()
-    custom_api.delete_namespaced_custom_object.side_effect = ApiException(status=404, reason="Not Found")
+    batch_v1 = MagicMock()
+    batch_v1.delete_namespaced_job.side_effect = ApiException(status=404, reason="Not Found")
     core_v1.delete_namespaced_config_map.side_effect = ApiException(status=404, reason="Not Found")
 
     orch = TaskOrchestrator(
         settings,
         core_v1=core_v1,
-        custom_api=custom_api,
+        batch_v1=batch_v1,
         sandbox_client_factory=MagicMock(),
         sleep_fn=lambda _: None,
     )

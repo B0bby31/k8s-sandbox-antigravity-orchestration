@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agent-sandbox-orchestrator"
 version = "0.1.0"
-description = "FastAPI dispatcher for pairing Antigravity Brain Sandboxes with ephemeral Hands Sandboxes on Kubernetes."
+description = "FastAPI dispatcher for pairing Antigravity Brain Jobs with ephemeral Hands Sandboxes on Kubernetes."
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [

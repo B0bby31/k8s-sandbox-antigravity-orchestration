@@ -22,7 +22,6 @@ class Settings(BaseSettings):
     sandbox_mcp_port: int = Field(default=8000, ge=1, le=65535)
     sandbox_mcp_path: str = "/mcp"
     sandbox_workspace_dir: str = "/workspace/repo"
-    sandbox_api_version: str = "v1beta1"
 
     brain_image: str = "agy-brain:latest"
     brain_model: str | None = None
