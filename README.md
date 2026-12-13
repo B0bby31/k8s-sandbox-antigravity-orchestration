@@ -97,6 +97,7 @@ spec:
         serviceAccount:
           identifier: orchestrator
         pod:
+          automountServiceAccountToken: true
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -148,13 +149,64 @@ spec:
           http:
             port: 8080
     serviceAccount:
-      orchestrator: {}
+      orchestrator:
+        forceRename: orchestrator-api
+    rbac:
+      roles:
+        orchestrator:
+          enabled: true
+          type: Role
+          rules:
+            - apiGroups: ["agents.x-k8s.io"]
+              resources: ["sandboxes"]
+              verbs: ["create", "get", "list", "watch", "delete"]
+            - apiGroups: [""]
+              resources: ["configmaps"]
+              verbs: ["create", "get", "delete"]
+            - apiGroups: [""]
+              resources: ["pods", "pods/log"]
+              verbs: ["get", "list", "watch"]
+      bindings:
+        orchestrator:
+          enabled: true
+          type: RoleBinding
+          roleRef:
+            identifier: orchestrator
+          subjects:
+            - identifier: orchestrator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orchestrator-sandboxes
+  namespace: agent-sandboxes
+rules:
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orchestrator-sandboxes
+  namespace: agent-sandboxes
+subjects:
+  - kind: ServiceAccount
+    name: orchestrator-api
+    namespace: agent-orchestrator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orchestrator-sandboxes
 ```
 
 #### RBAC Notes (`k8s-agent-sandbox >= 1.0.14`)
 
-- `agent-orchestrator` `Role`: `agents.x-k8s.io` `sandboxes` (`create`, `get`, `list`, `watch`, `delete`), core `configmaps` (`create`, `get`, `delete`), core `pods` and `pods/log` (`get`, `list`, `watch`).
-- `agent-sandboxes` `Role`: `extensions.agents.x-k8s.io` `sandboxclaims` (`create`, `get`, `list`, `watch`, `delete`) and `agents.x-k8s.io` `sandboxes` (`get`, `list`, `watch`).
+- **`agent-orchestrator` `Role` / `RoleBinding`:** Rendered by `values.rbac` in the `HelmRelease`, paired with `pod.automountServiceAccountToken: true` (which `bjw-s/app-template` disables by default) and `serviceAccount.orchestrator.forceRename: orchestrator-api`. Grants `agents.x-k8s.io` `sandboxes` (`create`, `get`, `list`, `watch`, `delete`), core `configmaps` (`create`, `get`, `delete`), and core `pods` + `pods/log` (`get`, `list`, `watch`).
+- **`agent-sandboxes` `Role` / `RoleBinding`:** Declared as standalone manifests alongside the `HelmRelease` because `values.rbac` only creates `Role`/`RoleBinding` objects in the release namespace (`agent-orchestrator`), avoiding widening permissions to a `ClusterRole`. Grants `extensions.agents.x-k8s.io` `sandboxclaims` (`create`, `get`, `list`, `watch`, `delete`) and `agents.x-k8s.io` `sandboxes` (`get`, `list`, `watch`) to `system:serviceaccount:agent-orchestrator:orchestrator-api`.
 
 ## Brain Container (`containers/agy-brain`)
 
