@@ -78,7 +78,7 @@ class WorkspaceTools:
 
         try:
             proc = subprocess.run(
-                ["/bin/bash", "-lc", command],
+                ["/bin/bash", "-c", command],
                 cwd=str(work_dir),
                 capture_output=True,
                 text=True,
